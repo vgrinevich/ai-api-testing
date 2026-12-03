@@ -1,28 +1,34 @@
 # ai-api-testing
 
-API-регресія для публічного [Swagger Petstore](https://petstore3.swagger.io)
-(`https://petstore3.swagger.io/api/v3`, OpenAPI:
-`https://petstore3.swagger.io/api/v3/openapi.json`).
+API-регресія для публічного [Swagger Petstore](https://petstore.swagger.io/)
+(`https://petstore.swagger.io/v2`, специфікація Swagger 2.0:
+`https://petstore.swagger.io/v2/swagger.json`).
 
 ## Що перевіряється
 
 Колекція `collections/petstore-collection.json` (Postman Collection v2.1) проходить
 повний життєвий цикл тварини:
 
-| # | Запит | Очікування за OpenAPI |
-|---|-------|------------------------|
-| 1 | `POST /pet` — створити | 200, відповідь за схемою `Pet`, дані = відправлені |
-| 2 | `GET /pet/{petId}` — отримати | 200, схема `Pet`, дані = створені |
-| 3 | `PUT /pet` — оновити (name, status, photoUrls, tags) | 200, схема `Pet`, дані = оновлені, поля справді змінились |
-| 4 | `GET /pet/{petId}` — отримати знову | 200, схема `Pet`, дані = оновлені |
-| 5 | `DELETE /pet/{petId}` — видалити | 200 |
-| 6 | `GET /pet/{petId}` — перевірити видалення | 404 |
+| # | Запит | Статус | Схема | Узгодженість даних |
+|---|-------|--------|-------|--------------------|
+| 1 | `POST /pet` — створити | 200* | `Pet` | відповідь = відправлені дані |
+| 2 | `GET /pet/{petId}` — отримати | 200 | `Pet` | дані = створені |
+| 3 | `PUT /pet` — оновити (name, status, photoUrls, tags) | 200* | `Pet` | відповідь = нові дані, поля справді змінились |
+| 4 | `GET /pet/{petId}` — отримати знову | 200 | `Pet` | дані = оновлені |
+| 5 | `DELETE /pet/{petId}` — видалити | 200* | `ApiResponse` | `code` = 200, `message` = petId |
+| 6 | `GET /pet/{petId}` — перевірити видалення | 404 | `ApiResponse` | `message` = "Pet not found", тварини у відповіді немає |
+
+\* Специфікація описує для `POST /pet`, `PUT /pet` і `DELETE /pet/{petId}` лише коди помилок
+(400/404/405), а успішного коду для них не вказує. Тести чекають 200: саме так сервер
+відповідає на успішну операцію. Це прогалина в документації, а не в тестах.
 
 Особливості:
 
 - `baseUrl` — змінна колекції; щоб запустити на іншому сервері, перевизначте її.
 - `petId` та всі тестові дані генеруються в pre-request першого запиту, тож кожен запуск унікальний.
-- Схема `Pet` узята з OpenAPI (`components.schemas.Pet`) і зберігається у змінній колекції `petSchema`.
+- Схеми `Pet` і `ApiResponse` узяті зі специфікації (`definitions`) і зберігаються у змінних колекції
+  `petSchema` та `apiResponseSchema`. Формати `int32`/`int64` з них прибрано: валідатор Postman (Ajv)
+  їх не знає і падає з `unknown format`; тип `integer` лишається.
 - Якщо створення не вдалося, наступні запити пропускаються.
 - Колекція прибирає за собою: крок 5 видаляє тварину, а якщо крок 6 бачить, що її не видалено,
   він ще раз шле `DELETE`. Наприкінці тимчасові змінні очищаються.
@@ -31,6 +37,7 @@ API-регресія для публічного [Swagger Petstore](https://pets
 
 ```
 collections/petstore-collection.json   Postman-колекція
+.github/workflows/newman.yml           CI: прогін колекції в GitHub Actions
 results/                               сирі результати запусків (не комітяться)
 reports/                               звіти (HTML тощо, не комітяться)
 ```
@@ -52,6 +59,10 @@ npx newman run collections/petstore-collection.json --reporters cli,json,junit -
 ```
 
 У Postman: **Import** → виберіть `collections/petstore-collection.json` → **Run collection**.
+
+У GitHub Actions: workflow **API regression (Newman)** запускається сам при зміні колекції
+або workflow у `main`, а вручну — на вкладці **Actions** → **Run workflow**.
+JSON-звіт зберігається як артефакт `newman-report`.
 
 Примітка: Petstore — спільний публічний демо-сервер, тож інколи він відповідає повільно або з помилками 5xx.
 У такому разі перезапустіть прогін.
