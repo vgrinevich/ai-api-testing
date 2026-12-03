@@ -39,7 +39,7 @@ API-регресія для публічного [Swagger Petstore](https://pets
 collections/petstore-collection.json   Postman-колекція
 .github/workflows/newman.yml           CI: прогін колекції в GitHub Actions
 results/                               сирі результати запусків (не комітяться)
-reports/                               звіти (HTML тощо, не комітяться)
+reports/                               HTML-звіт htmlextra (не комітиться)
 ```
 
 ## Як запустити
@@ -52,17 +52,36 @@ reports/                               звіти (HTML тощо, не комі�
 npx newman run collections/petstore-collection.json
 ```
 
-Зі збереженням результатів і звіту:
+З JSON-результатами і HTML-звітом (як у CI):
 
 ```bash
-npx newman run collections/petstore-collection.json --reporters cli,json,junit --reporter-json-export results/run.json --reporter-junit-export reports/junit.xml
+npm install --global newman@6 newman-reporter-htmlextra@1
 ```
+```bash
+newman run collections/petstore-collection.json --reporters cli,json,htmlextra --reporter-json-export results/newman-report.json --reporter-htmlextra-export reports/index.html
+```
+
+Відкрийте `reports/index.html` у браузері.
 
 У Postman: **Import** → виберіть `collections/petstore-collection.json` → **Run collection**.
 
-У GitHub Actions: workflow **API regression (Newman)** запускається сам при зміні колекції
-або workflow у `main`, а вручну — на вкладці **Actions** → **Run workflow**.
-JSON-звіт зберігається як артефакт `newman-report`.
+## CI і звіти
+
+Workflow **API regression (Newman)** (`.github/workflows/newman.yml`) запускається сам при зміні
+колекції або workflow у `main`, а вручну — на вкладці **Actions** → **Run workflow**.
+
+Після кожного прогону на сторінці прогону є два артефакти:
+
+- `newman-report` — JSON-звіт Newman (`results/newman-report.json`);
+- `newman-html-report` — HTML-звіт [htmlextra](https://github.com/DannyDainton/newman-reporter-htmlextra) (`index.html`).
+
+На `main` окремий job **Publish report to GitHub Pages** публікує HTML-звіт на GitHub Pages
+через `actions/deploy-pages` — також тоді, коли assertions падають (сам job Newman при цьому
+лишається червоним). Адресу звіту видно в прогоні біля job і в **Settings → Pages**.
+
+Одноразове налаштування: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+Для приватного репозиторію Pages доступні лише на платних планах GitHub, і опублікований звіт
+відкритий усім, хто знає адресу (крім GitHub Enterprise Cloud з приватними Pages).
 
 Примітка: Petstore — спільний публічний демо-сервер, тож інколи він відповідає повільно або з помилками 5xx.
 У такому разі перезапустіть прогін.
