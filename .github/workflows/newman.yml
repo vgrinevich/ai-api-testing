@@ -6,10 +6,10 @@ on:
     paths:
       - collections/petstore-collection.json
       - .github/workflows/newman.yml
-  # Every Friday at 17:30 UTC (19:30 Kyiv in winter, 20:30 in summer: cron has no DST);
+  # Every Saturday at 08:00 UTC (10:00 Kyiv in winter, 11:00 in summer: cron has no DST);
   # runs the regression only if Jira has tickets ready for QA.
   schedule:
-    - cron: "30 17 * * 5"
+    - cron: "0 8 * * 6"
   workflow_dispatch:
     inputs:
       jira_gate:
