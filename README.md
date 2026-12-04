@@ -67,17 +67,60 @@ newman run collections/petstore-collection.json --reporters cli,json,htmlextra -
 
 ## CI і звіти
 
-Workflow **API regression (Newman)** (`.github/workflows/newman.yml`) запускається сам при зміні
-колекції або workflow у `main`, а вручну — на вкладці **Actions** → **Run workflow**.
+Workflow **API regression (Newman)** (`.github/workflows/newman.yml`) має три job:
+`jira-gate` → `newman` → `publish-report`.
+
+| Запуск | Перевірка Jira | Регресія |
+|---|---|---|
+| push у `main`, коли змінюється колекція або workflow | ні | завжди |
+| вручну: **Actions** → **Run workflow** | ні | завжди |
+| вручну з прапорцем **jira_gate** | так | лише якщо є тікети |
+| щопонеділка о 07:00 UTC (`schedule`) | так | лише якщо є тікети |
+
+### Jira gate
+
+Job `jira-gate` вирішує, чи запускати регресію за розкладом:
+
+1. Перевіряє, що задані секрети `JIRA_EMAIL` і `JIRA_API_TOKEN`. Якщо їх немає, прогін **падає**
+   з явною помилкою, а не пропускається мовчки.
+2. Перевіряє вхід через `GET /rest/api/3/myself`: потрібні HTTP 200 і справжній активний користувач
+   (`accountType: atlassian`). Без цього Jira може відповісти як анонімному користувачу — 200 і 0 тікетів,
+   тож gate падає з помилкою.
+3. Шукає тікети через `POST /rest/api/3/search/jql`:
+   ```
+   project = SCRUM AND labels = "api-testing" AND status = "QA Ready" ORDER BY key ASC
+   ```
+   `SCRUM` — проєкт PayFlow Banking; лейбл і статус записані так, як вони є в Jira.
+4. Пише знайдені тікети з посиланнями в summary прогону. Якщо тікетів немає, регресія пропускається,
+   а прогін лишається зеленим.
+
+Сайт Jira і JQL задані в `env` workflow (`JIRA_BASE_URL`, `JIRA_JQL`).
+
+Секрети (**Settings → Secrets and variables → Actions**):
+
+| Секрет | Значення |
+|---|---|
+| `JIRA_EMAIL` | email Atlassian-акаунта, якому належить API-токен |
+| `JIRA_API_TOKEN` | API-токен цього акаунта ([створити](https://id.atlassian.com/manage-profile/security/api-tokens), **Create API token** без scopes) |
+
+Через GitHub CLI (значення вводиться в прихованому запиті, у history не потрапляє):
+
+```bash
+gh secret set JIRA_EMAIL --repo vgrinevich/ai-api-testing
+```
+```bash
+gh secret set JIRA_API_TOKEN --repo vgrinevich/ai-api-testing
+```
 
 Після кожного прогону на сторінці прогону є два артефакти:
 
 - `newman-report` — JSON-звіт Newman (`results/newman-report.json`);
 - `newman-html-report` — HTML-звіт [htmlextra](https://github.com/DannyDainton/newman-reporter-htmlextra) (`index.html`).
 
-На `main` окремий job **Publish report to GitHub Pages** публікує HTML-звіт на GitHub Pages
-через `actions/deploy-pages` — також тоді, коли assertions падають (сам job Newman при цьому
-лишається червоним). Адресу звіту видно в прогоні біля job і в **Settings → Pages**.
+На `main` окремий job **Publish report to GitHub Pages** (`publish-report`) публікує HTML-звіт
+на GitHub Pages через `actions/deploy-pages` — лише тоді, коли Newman справді відпрацював, у тому
+числі коли assertions падають (сам job Newman при цьому лишається червоним). Якщо регресію
+пропустив gate або Newman не встиг запуститись, звіт на Pages не змінюється. Адресу звіту видно в прогоні біля job і в **Settings → Pages**.
 
 Одноразове налаштування: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 Для приватного репозиторію Pages доступні лише на платних планах GitHub, і опублікований звіт

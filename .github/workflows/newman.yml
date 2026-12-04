@@ -6,16 +6,122 @@ on:
     paths:
       - collections/petstore-collection.json
       - .github/workflows/newman.yml
+  # Every Monday at 07:00 UTC; runs the regression only if Jira has tickets ready for QA.
+  schedule:
+    - cron: "0 7 * * 1"
   workflow_dispatch:
+    inputs:
+      jira_gate:
+        description: "Check Jira first (same as the weekly run): run Newman only if tickets are in QA Ready"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  JIRA_BASE_URL: https://vgrinevich93.atlassian.net
+  # Label and status names as they exist in Jira (project SCRUM = PayFlow Banking).
+  JIRA_JQL: project = SCRUM AND labels = "api-testing" AND status = "QA Ready" ORDER BY key ASC
+
 jobs:
+  jira-gate:
+    name: Jira gate (QA Ready tickets)
+    # Only the weekly run and a manual run with jira_gate checked look at Jira.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.jira_gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.search.outputs.ready }}
+    steps:
+      - name: Check Jira secrets
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$JIRA_EMAIL" ] || missing="$missing JIRA_EMAIL"
+          [ -n "$JIRA_API_TOKEN" ] || missing="$missing JIRA_API_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error title=Jira gate::Missing repository secret(s):$missing. Add them in Settings → Secrets and variables → Actions."
+            {
+              echo "## ❌ Jira gate failed"
+              echo "Missing repository secret(s):$missing."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Verify Jira login (/rest/api/3/myself)
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          code=$(curl -sS -o myself.json -D myself.headers -w '%{http_code}' \
+            -u "$JIRA_EMAIL:$JIRA_API_TOKEN" -H 'Accept: application/json' \
+            "$JIRA_BASE_URL/rest/api/3/myself")
+          login_reason=$(grep -i '^x-seraph-loginreason:' myself.headers | cut -d: -f2- | tr -d ' \r' || true)
+          account_id=$(jq -r '.accountId // empty' myself.json 2>/dev/null || true)
+          account_type=$(jq -r '.accountType // empty' myself.json 2>/dev/null || true)
+          active=$(jq -r '.active // empty' myself.json 2>/dev/null || true)
+          # A failed login can still look like an anonymous request; require a real, active user.
+          if [ "$code" != "200" ] || [ -z "$account_id" ] || [ "$account_type" != "atlassian" ] \
+             || [ "$active" != "true" ] || [[ "$login_reason" == *FAILED* ]]; then
+            echo "::error title=Jira gate::Jira login failed (HTTP $code, login reason '${login_reason:-none}', accountType '${account_type:-none}'). Check JIRA_EMAIL and JIRA_API_TOKEN."
+            {
+              echo "## ❌ Jira gate failed"
+              echo "Jira did not accept the credentials: HTTP $code, login reason \`${login_reason:-none}\`, accountType \`${account_type:-none}\`."
+              echo "Without a real login Jira can answer anonymously with 0 tickets, so the gate stops here."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Logged in to Jira as $(jq -r '.displayName' myself.json) ($account_type)."
+
+      - name: Search QA Ready tickets (/rest/api/3/search/jql)
+        id: search
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          body=$(jq -n --arg jql "$JIRA_JQL" '{jql: $jql, fields: ["summary", "status"], maxResults: 100}')
+          code=$(curl -sS -o search.json -w '%{http_code}' -X POST \
+            -u "$JIRA_EMAIL:$JIRA_API_TOKEN" -H 'Accept: application/json' -H 'Content-Type: application/json' \
+            --data "$body" "$JIRA_BASE_URL/rest/api/3/search/jql")
+          if [ "$code" != "200" ] || ! jq -e '.issues | type == "array"' search.json > /dev/null; then
+            echo "::error title=Jira gate::Jira search failed (HTTP $code): $(jq -c '.errorMessages? // .' search.json 2>/dev/null | head -c 500)"
+            exit 1
+          fi
+          count=$(jq '.issues | length' search.json)
+          {
+            echo "## Jira gate"
+            echo "JQL: \`$JIRA_JQL\`"
+            echo
+            if [ "$count" -gt 0 ]; then
+              echo "✅ Found **$count** ticket(s) — running the regression."
+              echo
+              echo "| Ticket | Summary | Status |"
+              echo "|---|---|---|"
+              jq -r --arg base "$JIRA_BASE_URL" '.issues[] |
+                "| [\(.key)](\($base)/browse/\(.key)) | \(.fields.summary | gsub("\\|"; "\\|")) | \(.fields.status.name) |"' search.json
+            else
+              echo "⏭️ No tickets found — the regression is skipped this time."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Found $count ticket(s)."
+          if [ "$count" -gt 0 ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+
   newman:
     name: Run Petstore collection
+    needs: jira-gate
+    # Push and plain manual runs: gate skipped, run directly. Gated runs: only when tickets were found.
+    if: >-
+      !cancelled() && (
+        needs.jira-gate.result == 'skipped' ||
+        (needs.jira-gate.result == 'success' && needs.jira-gate.outputs.ready == 'true')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      report_ready: ${{ steps.report.outputs.ready }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -29,6 +135,7 @@ jobs:
         run: npm install --global newman@6 newman-reporter-htmlextra@1
 
       - name: Run collection with Newman
+        id: newman
         run: >
           newman run collections/petstore-collection.json
           --reporters cli,json,htmlextra
@@ -36,6 +143,18 @@ jobs:
           --reporter-htmlextra-export reports/index.html
           --reporter-htmlextra-title "Petstore API regression"
           --reporter-htmlextra-browserTitle "Petstore API regression"
+
+      # True only if Newman itself ran (passed or failed on assertions) and wrote the HTML report.
+      - name: Check that Newman produced a report
+        id: report
+        if: always()
+        run: |
+          if [[ "${{ steps.newman.outcome }}" == "success" || "${{ steps.newman.outcome }}" == "failure" ]] \
+             && [ -s reports/index.html ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Newman JSON report
         if: always()
@@ -55,16 +174,18 @@ jobs:
 
       # Pages artifact for the deploy job; built even when assertions fail.
       - name: Upload report for GitHub Pages
-        if: always() && github.ref == 'refs/heads/main' && hashFiles('reports/index.html') != ''
+        if: always() && github.ref == 'refs/heads/main' && steps.report.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: reports
 
-  deploy-report:
+  publish-report:
     name: Publish report to GitHub Pages
     needs: newman
-    # Publish on main even when the Newman job failed on assertions.
-    if: always() && github.ref == 'refs/heads/main' && needs.newman.result != 'cancelled' && needs.newman.result != 'skipped'
+    # Only on main and only when Newman really ran (also when assertions failed).
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.newman.outputs.report_ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
